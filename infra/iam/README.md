@@ -4,9 +4,11 @@ The IAM role GitHub Actions deploys with is managed by hand in AWS, not by `temp
 
 GitHub never holds AWS keys. Each deploy run asks GitHub for a short-lived OIDC token that says "this is `zachfire9/financials-mcp`, branch `main`", and AWS STS trades it for credentials that last about an hour. The trust policy is what makes AWS accept that token, and only from `main`.
 
+**The `sub` uses GitHub's immutable format**, `repo:<owner>@<owner-id>/<repo>@<repo-id>:ref:refs/heads/main`. GitHub uses that format by default for repositories created after July 15, 2026, and this one was created in November 2026. financials-api is older and keeps the name-only format (`repo:zachfire9/financials-api:...`). Because the ids never change, a renamed or re-created repository with the same name can't use the role. If the repo is ever transferred or re-created, look up the new ids with `gh api repos/zachfire9/financials-mcp --jq '.owner.id, .id'`. A trust policy in the wrong format fails with "Not authorized to perform sts:AssumeRoleWithWebIdentity".
+
 | File | Applies to |
 |------|------------|
-| `github-oidc-trust.json` | Trust policy of `financials-mcp-github-deploy-role`: only `main` of this repo can use the role |
+| `github-oidc-trust.json` | Trust policy of `financials-mcp-github-deploy-role`: only `main` of this repo (by its permanent ids) can use the role |
 | `github-deploy-policy.json` | Inline policy `financials-mcp-github-deploy-policy`: deploy the stack (CloudFormation, the function, the HTTP API, the function's role, its log group, SAM's artifact bucket) |
 | `sam-managed-stack-policy.json` | Inline policy `financials-mcp-sam-managed-stack-policy`: manage SAM's `aws-sam-cli-managed-default` artifact-bucket stack |
 | `cloudformation-template-summary-policy.json` | Inline policy `financials-mcp-cloudformation-template-summary-policy`: `GetTemplateSummary` for both stacks |
