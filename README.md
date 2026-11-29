@@ -13,6 +13,7 @@ This is also a **learning project**, built one reviewable step at a time as a fi
 | [Walkthrough](docs/walkthrough.md) | Each step: what it built, where to look in the code, what it taught, and what went wrong along the way |
 | [Architecture](docs/architecture.md) | How a tool call flows through the modules, the design decisions, how an agent uses the tools (with an example conversation), and the test strategy |
 | [Rust concepts](docs/rust-concepts.md) | An index of Rust concepts, each linked to where it appears in this code, compared with Go and Python |
+| [Using financials-mcp](docs/using.md) | For agents and clients: connecting (deployed, local HTTP, stdio), plans, choosing a tool, limits, errors and privacy. Point an AI here |
 | [Tool reference](docs/tools.md) | The five tools, the override operations, and what the model is told |
 | [Learning plan](docs/plans/financials-mcp-learning-plan.md) | The step-by-step plan, including Steps 19–22 (hosting on AWS Lambda) |
 

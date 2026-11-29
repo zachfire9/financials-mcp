@@ -224,6 +224,7 @@ fn tool_names() -> Vec<String> {
 fn the_docs_describe_every_tool() {
     let readme = fs::read_to_string(root().join("README.md")).unwrap();
     let tools = fs::read_to_string(root().join("docs/tools.md")).unwrap();
+    let using = fs::read_to_string(root().join("docs/using.md")).unwrap();
     let names = tool_names();
     assert_eq!(names.len(), 5, "{names:?}");
     for name in names {
@@ -232,6 +233,10 @@ fn the_docs_describe_every_tool() {
         assert!(
             tools.contains(&quoted),
             "docs/tools.md doesn't describe {name}"
+        );
+        assert!(
+            using.contains(&quoted),
+            "docs/using.md doesn't say when to use {name}"
         );
     }
 }

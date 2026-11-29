@@ -2,6 +2,8 @@
 
 Guidance for coding agents working in this repo. [README.md](README.md) has setup details, and the [learning plan](docs/plans/financials-mcp-learning-plan.md) is the source of truth for what gets built and in what order.
 
+**To connect to the server or use its tools** (not change the code), read [docs/using.md](docs/using.md): connecting each kind of client, what a plan is, which tool answers which question, limits, errors and privacy.
+
 ## What this is
 
 A Rust MCP server for a personal retirement planner. Agents call its tools with a **plan** (the financials-api `POST /projections` request body); the server runs one or many projections through [financials-api](https://github.com/zachfire9/financials-api) and returns compact summaries. It is stateless and read-only: nothing is stored, and every tool is a pure computation.
