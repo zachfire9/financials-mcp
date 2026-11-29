@@ -76,6 +76,18 @@
       "Resource": "arn:aws:apigateway:us-east-1::/tags/*"
     },
     {
+      "Sid": "TagFinancialsMcpHttpApi",
+      "Effect": "Allow",
+      "Action": [
+        "apigateway:TagResource",
+        "apigateway:UntagResource"
+      ],
+      "Resource": [
+        "arn:aws:apigateway:us-east-1::/apis/<api-id>",
+        "arn:aws:apigateway:us-east-1::/apis/<api-id>/*"
+      ]
+    },
+    {
       "Sid": "IamForTheFunctionRoleOnly",
       "Effect": "Allow",
       "Action": [
