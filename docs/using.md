@@ -59,12 +59,25 @@ It should print the five tool names. Without the header, the same request gets `
 
 Every tool takes a **plan**: the financials-api `POST /projections` request body. [`tests/fixtures/plan-basic.json`](../tests/fixtures/plan-basic.json) is a small made-up example, and [`plan-household.json`](../tests/fixtures/plan-household.json) is a fuller one, with people, expenses and a mortgage.
 
+A **financials-ui export file** is accepted as that plan too. Pass the file as-is. It is an envelope:
+
+```json
+{
+  "schemaVersion": 2,
+  "exportedAt": "2026-03-01T15:04:05Z",
+  "plan": {},
+  "ui": {}
+}
+```
+
+`schemaVersion` must be 2. `plan` is the request body, and it is what gets projected. `exportedAt` and `ui` are ignored. Any other `schemaVersion` is a `plan_shape` error naming that field. [`tests/fixtures/plan-export.json`](../tests/fixtures/plan-export.json) is a made-up export of the basic plan. A bare plan, with no envelope, still works unchanged. The same two shapes work with `financials-mcp project <file>`.
+
 - **Money is integer cents** (`6000000` is $60,000). **Rates are integer basis points** (`700` is 7%). Results come back in whole dollars.
 - **Timeline:** `savingYears` and `drawdownYears`, or per person under `people` (each with their own retirement), counting years from now.
 - **Items:** accounts with a balance, return, contributions and, optionally, a `withdrawalPriority`.
 - **Spending:** an `annualWithdrawalCents` or itemized `expenses`.
 
-The user supplies the plan, usually as a JSON file they attach or paste. Use it as given, change it only through [overrides](tools.md#overrides), and don't save it anywhere. A mistake in the plan comes back as an error naming the field at fault.
+The user supplies the plan, usually as a JSON file they attach or paste (a bare plan or a UI export). Use it as given, change it only through [overrides](tools.md#overrides), and don't save it anywhere. A mistake in the plan comes back as an error naming the field at fault. Unknown fields inside `plan` are rejected.
 
 ## Choose a tool
 

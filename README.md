@@ -70,7 +70,7 @@ $env:FINANCIALS_STORAGE_DRIVER="ephemeral"; go run ./cmd/api
 cargo run -- project tests/fixtures/plan-household.json
 ```
 
-`project` is a debug command: it prints the plan's summary as JSON on stdout and exits with 0. Problems go to stderr with exit code 1 (or 2 for a usage mistake).
+`project` is a debug command: it prints the plan's summary as JSON on stdout and exits with 0. Problems go to stderr with exit code 1 (or 2 for a usage mistake). The file can be a bare plan or a financials-ui export (`schemaVersion` 2); [`tests/fixtures/plan-export.json`](tests/fixtures/plan-export.json) is a made-up example of the export.
 
 ## Connect an MCP client
 
@@ -168,7 +168,7 @@ claude mcp list   # financials: ... - ✓ Connected
 
 Request-header authentication for custom connectors is [in beta and not available to every account yet](https://claude.com/docs/connectors/custom/add-unlisted). If there's no Request headers section, use Claude Code. OAuth, the other way in, is listed under [Additional functionality](docs/plans/financials-mcp-learning-plan.md#oauth-for-claude-custom-connectors).
 
-Then attach or paste a plan (the financials-api `POST /projections` request body) and ask, for example:
+Then attach or paste a plan (the financials-api `POST /projections` request body, or a financials-ui export file as-is) and ask, for example:
 
 - *"Run a projection for this plan and tell me whether the money lasts."*
 - *"What if I retired 2 years earlier?"*

@@ -67,6 +67,7 @@ Topics:
 | `if let`, `while let`, `let … else` | `while let Some(chunk) = …` ([`api.rs`](../src/api.rs)); `let Some(x) = … else { return … }` ([`max_spending.rs`](../src/max_spending.rs)) | `if v, ok := …; ok` in Go |
 | Slice patterns | `[one]`, `[rest @ .., last]` in `describe` ([`withdrawal_order.rs`](../src/withdrawal_order.rs), Step 14) | Python's `match` sequence patterns |
 | `Option` and `Result` helpers | `.map`, `.ok_or_else`, `.unwrap_or`, `.transpose`, `bool::then_some` ([`summary.rs`](../src/summary.rs), [`api.rs`](../src/api.rs)) | Nil checks written out |
+| Peek at JSON with `serde_json::Value`, then deserialize the part you need | `Plan::from_json` ([`plan.rs`](../src/plan.rs)) detects an export envelope by a top-level `schemaVersion`, then decodes `plan` on its own | `json.RawMessage` and a second `Unmarshal`; `json.loads` then a key check. An untagged enum would keep only the last variant's error |
 
 ## Error handling
 

@@ -2,6 +2,8 @@
 
 The five tools `financials-mcp serve` offers, and the "what if" overrides they share. Every tool is read-only: it runs projections through financials-api and returns compact results. Plan money is integer cents and rates are basis points (700 = 7%); results are whole dollars.
 
+Every tool's `plan` is either the financials-api `POST /projections` body or a financials-ui export file passed as-is (`schemaVersion` 2, with `plan`, `exportedAt` and `ui`). The server uses the envelope's `plan` and ignores `exportedAt` and `ui`. Any other `schemaVersion` is an error naming that field. See [Plans](using.md#plans).
+
 | Tool | Use it for | Limits |
 |---|---|---|
 | `run_projection` | One plan, optionally with [overrides](#overrides) for a single what-if | 20 overrides |
@@ -114,5 +116,6 @@ When a client connects, the server sends instructions ([`src/guidance.rs`](../sr
 - **Pick the right tool,** and prefer one batch call over many `run_projection` calls.
 - **State the assumptions and limitations every time:** a fixed return each year (no downturns or sequence-of-returns risk), no taxes, and no Social Security or pensions unless the plan includes them.
 - **On an error, correct the call and retry.** Every limit's error says how to fix it, for example "give between 1 and 12 scenarios; split a longer list into several calls".
+- **A financials-ui export file can be passed as the plan as-is** (`schemaVersion` 2). `exportedAt` and `ui` are ignored.
 
 Each tool's description comes from its doc comment in `src/server.rs`. Tests check that the instructions cover each rule and that no implementation notes leak into descriptions or schemas.
