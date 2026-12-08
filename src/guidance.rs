@@ -24,6 +24,10 @@ pub const INSTRUCTIONS: &str = concat!(
     "Units: a plan is the financials-api projection request, with money in integer ",
     "cents and rates in basis points (700 = 7%). Results are in whole dollars.\n",
     "\n",
+    "Export files: pass a financials-ui export as the plan as-is. The file has ",
+    "`schemaVersion` 2 plus `plan`, `exportedAt` and `ui`; only `plan` is used. ",
+    "Any other schema version is an error naming `schemaVersion`.\n",
+    "\n",
     "Goals first: before exploring options, ask what the user is optimizing for ",
     "(retiring earliest, spending the most, keeping the biggest buffer, leaving ",
     "money behind) unless they've said. Then present the trade-offs between ",
@@ -88,6 +92,15 @@ mod tests {
             .map(|(rule, _)| *rule)
             .collect();
         assert!(missing.is_empty(), "missing rules: {missing:?}");
+    }
+
+    #[test]
+    fn instructions_accept_a_ui_export_file_as_the_plan() {
+        let text = INSTRUCTIONS.to_lowercase();
+        assert!(text.contains("financials-ui export"));
+        assert!(text.contains("schemaversion"));
+        assert!(text.contains("as-is"));
+        assert!(text.contains("exportedat"));
     }
 
     #[test]

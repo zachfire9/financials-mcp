@@ -8,6 +8,7 @@ use financials_mcp::plan::Plan;
 // is relative to this source file.
 const BASIC: &str = include_str!("fixtures/plan-basic.json");
 const HOUSEHOLD: &str = include_str!("fixtures/plan-household.json");
+const EXPORT: &str = include_str!("fixtures/plan-export.json");
 
 #[test]
 fn basic_plan_loads_with_expected_values() {
@@ -77,6 +78,14 @@ fn fixtures_round_trip_to_equivalent_json() {
         // And the round trip is stable: parsing the output gives the same plan.
         assert_eq!(Plan::from_json(&plan.to_json()).unwrap(), plan);
     }
+}
+
+#[test]
+fn export_fixture_unwraps_to_the_basic_plan() {
+    let basic = Plan::from_json_checked(BASIC).unwrap();
+    let exported = Plan::from_json_checked(EXPORT).unwrap();
+    assert_eq!(exported, basic);
+    assert_eq!(exported.to_json(), basic.to_json());
 }
 
 #[test]

@@ -5,6 +5,8 @@
 //! field, so a plan can be sent to the API unchanged. Required and optional
 //! fields follow the planner UI's TypeScript types (`src/financialItemsApi.ts`
 //! in financials-ui), so every plan the UI can produce loads here.
+//! [`Plan::from_json`] also accepts a financials-ui export file and reads its
+//! `plan`, ignoring `exportedAt` and `ui`.
 //!
 //! Money is integer cents (`i64`) and rates are integer basis points (`i32`,
 //! 700 = 7%), exactly as in the API. There are no floats anywhere.
@@ -33,6 +35,9 @@ use crate::error::Error;
 /// `const` values are inlined at compile time, like Go's `const`.
 const MAX_YEARS: i32 = 75;
 const MAX_EXPENSES: usize = 30;
+
+/// The only financials-ui export `schemaVersion` this server reads.
+const EXPORT_SCHEMA_VERSION: i32 = 2;
 
 // `///` doc comments on these types and fields are user-facing: schemars
 // copies them into the JSON Schema that MCP clients show the model (Step 09).
@@ -159,11 +164,54 @@ pub struct MortgageInput {
     pub monthly_payment_cents: i64,
 }
 
+// `PlanInput` is the JSON Schema clients see for a tool's `plan` argument.
+// Parsing does not go through it. An untagged enum (`#[serde(untagged)]`)
+// would accept both shapes, but serde tries each variant and keeps only the
+// last error, so a typo in a bare plan would be reported as "missing field
+// `schemaVersion`". [`Plan::from_json`] looks for a top-level `schemaVersion`
+// instead, which keeps bare-plan errors unchanged.
+/// A projection plan, or a financials-ui export file containing one.
+///
+/// Pass either the financials-api `POST /projections` body, or an export file
+/// as-is (`schemaVersion` 2). `exportedAt` and `ui` are ignored.
+#[derive(JsonSchema)]
+#[schemars(untagged)]
+pub enum PlanInput {
+    /// The financials-api `POST /projections` request body.
+    Plan(Plan),
+    /// A financials-ui export file. Pass the file as-is.
+    Export(PlanExport),
+}
+
+/// A financials-ui export file.
+///
+/// `schemaVersion` must be 2. `plan` is the projection request. `exportedAt`
+/// and `ui` are ignored.
+#[derive(JsonSchema)]
+#[schemars(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PlanExport {
+    /// Format version of the export. Only 2 is supported.
+    #[schemars(range(min = 2, max = 2))]
+    pub schema_version: i32,
+    /// When the file was exported. Ignored.
+    pub exported_at: Option<serde_json::Value>,
+    /// The projection plan (the financials-api request body).
+    pub plan: Plan,
+    /// UI-only state. Ignored.
+    pub ui: Option<serde_json::Value>,
+}
+
 impl Plan {
     /// Parses a plan from JSON text, without checking its rules.
     ///
+    /// Accepts a bare plan, or a financials-ui export envelope whose
+    /// `schemaVersion` is 2. The envelope's `plan` is used; `exportedAt` and
+    /// `ui` are ignored. An unsupported `schemaVersion` is an error naming
+    /// that field.
+    ///
     /// Returns `Ok(plan)`, or an [`Error`] naming *where* the problem is
-    /// (`items[0].amountCents`) but never the value found there.
+    /// (`items[0].amountCents`, or `plan.items[0].amountCents` inside an
+    /// envelope) but never the value found there.
     ///
     /// `json: &str` *borrows* the text: the function reads it without taking
     /// ownership, so the caller can keep using it afterwards.
@@ -172,15 +220,25 @@ impl Plan {
         // `serde_path_to_error` wraps the deserializer to remember the field
         // path when something fails. `map_err` converts the error type
         // inside a `Result`, leaving an `Ok` untouched.
-        let plan: Plan = serde_path_to_error::deserialize(&mut deserializer).map_err(|err| {
-            let path = err.path().to_string();
-            Error::from_json_error(&path, err.inner())
-        })?;
-        // `end()` rejects anything after the plan, such as a second object.
+        //
+        // The first step is a `serde_json::Value`: untyped JSON, like
+        // `json.RawMessage` in Go or the object `json.loads` returns in
+        // Python. That's only so we can see whether this is an export
+        // envelope (`schemaVersion` at the top) before decoding a [`Plan`].
+        // A bare plan is then decoded from that value, so its errors are the
+        // same as a direct decode. An untagged enum can't do this: it would
+        // throw away the plan's error and report the envelope's instead.
+        let value: serde_json::Value = serde_path_to_error::deserialize(&mut deserializer)
+            .map_err(|err| Error::from_json_error(&err.path().to_string(), err.inner()))?;
+        // `end()` rejects anything after the value, such as a second object.
         deserializer
             .end()
             .map_err(|err| Error::from_json_error(".", &err))?;
-        Ok(plan)
+        if is_export_envelope(&value) {
+            plan_from_export(value)
+        } else {
+            deserialize_plan(value, "")
+        }
     }
 
     /// Parses a plan and checks its rules: the usual way to load one.
@@ -354,6 +412,78 @@ fn is_zero_i32(value: &i32) -> bool {
 
 fn is_zero_i64(value: &i64) -> bool {
     *value == 0
+}
+
+/// An export file is a JSON object with a top-level `schemaVersion`.
+///
+/// A bare plan never has that field (the API rejects unknown fields), so the
+/// two shapes don't overlap. `as_object` is `None` for JSON that isn't an
+/// object; `is_some_and` looks at the object only then.
+fn is_export_envelope(value: &serde_json::Value) -> bool {
+    value
+        .as_object()
+        .is_some_and(|object| object.contains_key("schemaVersion"))
+}
+
+/// The envelope as it arrives. `plan` stays untyped until `schemaVersion` is
+/// checked, so a wrong version is reported even when the plan is also wrong,
+/// and nothing inside the plan is read to build that error.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ExportFile {
+    schema_version: serde_json::Value,
+    #[serde(default)]
+    exported_at: Option<serde_json::Value>,
+    plan: serde_json::Value,
+    #[serde(default)]
+    ui: Option<serde_json::Value>,
+}
+
+fn plan_from_export(value: serde_json::Value) -> Result<Plan, Error> {
+    let export: ExportFile = serde_path_to_error::deserialize(value)
+        .map_err(|err| Error::from_json_error(&err.path().to_string(), err.inner()))?;
+    // `exportedAt` and `ui` are part of the file the UI writes. Moving them
+    // into `_ignored` drops them: this server never reads them. The fields
+    // still have to be named so `deny_unknown_fields` accepts the keys.
+    let _ignored = (export.exported_at, export.ui);
+    require_export_version(&export.schema_version)?;
+    // Errors inside the plan are prefixed with `plan`, so `amountCents`
+    // there is `plan.items[0].amountCents` rather than a bare path.
+    deserialize_plan(export.plan, "plan")
+}
+
+fn require_export_version(value: &serde_json::Value) -> Result<(), Error> {
+    let problem = match value {
+        serde_json::Value::Number(number) => match number.as_i64() {
+            Some(version) if version == i64::from(EXPORT_SCHEMA_VERSION) => return Ok(()),
+            // Any other number, including one too big for `i64`. The digits
+            // stay out of the message: a mistaken amount must not be echoed.
+            _ => format!("unsupported schemaVersion; expected {EXPORT_SCHEMA_VERSION}"),
+        },
+        _ => "invalid type, expected a whole number (schema version 2)".to_string(),
+    };
+    Err(Error::PlanShape {
+        location: "`schemaVersion`".to_string(),
+        problem,
+    })
+}
+
+/// Decodes `value` as a [`Plan`]. `prefix` is prepended to the error path
+/// (`""` for a bare plan, `"plan"` for the object inside an export).
+fn deserialize_plan(value: serde_json::Value, prefix: &str) -> Result<Plan, Error> {
+    serde_path_to_error::deserialize(value).map_err(|err| {
+        Error::from_json_error(&join_path(prefix, &err.path().to_string()), err.inner())
+    })
+}
+
+fn join_path(prefix: &str, path: &str) -> String {
+    if prefix.is_empty() {
+        path.to_string()
+    } else if path.is_empty() || path == "." {
+        prefix.to_string()
+    } else {
+        format!("{prefix}.{path}")
+    }
 }
 
 #[cfg(test)]
@@ -662,5 +792,155 @@ mod tests {
         // A parse error stops before the check.
         let err = Plan::from_json_checked("not json").unwrap_err();
         assert!(matches!(err, Error::InvalidJson { .. }), "{err:?}");
+    }
+
+    // ---- export envelopes ------------------------------------------------
+
+    /// Wraps `plan_json` in an export file. `schemaVersion` is last on purpose,
+    /// so a passing test doesn't depend on key order.
+    fn export_with(version: serde_json::Value, plan_json: &str) -> String {
+        let plan: serde_json::Value = serde_json::from_str(plan_json).unwrap();
+        serde_json::json!({
+            "exportedAt": "2026-03-01T15:04:05Z",
+            "ui": {"activeView": "projection", "note": "not-a-balance"},
+            "plan": plan,
+            "schemaVersion": version,
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn an_export_envelope_is_the_same_plan_as_its_plan_field() {
+        let bare = Plan::from_json(MINIMAL).unwrap();
+        let wrapped = Plan::from_json(&export_with(serde_json::json!(2), MINIMAL)).unwrap();
+        assert_eq!(wrapped, bare);
+        assert_eq!(wrapped.to_json(), bare.to_json());
+    }
+
+    #[test]
+    fn an_export_without_exported_at_or_ui_still_loads() {
+        let plan: serde_json::Value = serde_json::from_str(MINIMAL).unwrap();
+        let json = serde_json::json!({"schemaVersion": 2, "plan": plan}).to_string();
+        assert_eq!(
+            Plan::from_json(&json).unwrap(),
+            Plan::from_json(MINIMAL).unwrap()
+        );
+    }
+
+    #[test]
+    fn from_json_checked_accepts_an_export_the_same_way() {
+        let mut bare = Plan::from_json(MINIMAL).unwrap();
+        bare.years = 30;
+        let json = export_with(serde_json::json!(2), &bare.to_json());
+        assert_eq!(Plan::from_json_checked(&json).unwrap(), bare);
+    }
+
+    #[test]
+    fn an_unsupported_schema_version_names_the_field_and_hides_values() {
+        let err = Plan::from_json(&export_with(serde_json::json!(6_000_000), MINIMAL)).unwrap_err();
+        assert_eq!(err.kind(), "plan_shape");
+        assert_eq!(
+            err.to_string(),
+            "plan has a problem at `schemaVersion`: unsupported schemaVersion; expected 2"
+        );
+        assert!(!err.to_string().contains("6000000"), "{err}");
+        assert!(!err.to_string().contains("not-a-balance"), "{err}");
+
+        let err = Plan::from_json(&export_with(serde_json::json!("6000000"), MINIMAL)).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "plan has a problem at `schemaVersion`: invalid type, expected a whole number (schema version 2)"
+        );
+        assert!(!err.to_string().contains("6000000"), "{err}");
+
+        // A decimal is a number, but not version 2, and its digits stay out.
+        let err = Plan::from_json(&export_with(serde_json::json!(2.5), MINIMAL)).unwrap_err();
+        assert!(err.to_string().contains("`schemaVersion`"), "{err}");
+        assert!(!err.to_string().contains("2.5"), "{err}");
+    }
+
+    #[test]
+    fn a_bad_schema_version_is_reported_before_the_plan() {
+        let json = r#"{"plan": {"items": "nope", "amountCents": 42}, "schemaVersion": 1}"#;
+        let err = Plan::from_json(json).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "plan has a problem at `schemaVersion`: unsupported schemaVersion; expected 2"
+        );
+        assert!(!err.to_string().contains("42"), "{err}");
+        assert!(!err.to_string().contains("nope"), "{err}");
+    }
+
+    #[test]
+    fn an_export_without_a_plan_names_that_field() {
+        let err = Plan::from_json(r#"{"schemaVersion": 2, "exportedAt": "2026-03-01T15:04:05Z"}"#)
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "plan has a problem at the top level: missing field `plan`"
+        );
+        assert!(!err.to_string().contains("2026"), "{err}");
+    }
+
+    #[test]
+    fn unknown_fields_inside_an_export_plan_are_rejected() {
+        let typo = MINIMAL.replacen(
+            "\"items\"",
+            "\"anualWithdrawalCents\": 6000000, \"items\"",
+            1,
+        );
+        let err = Plan::from_json(&export_with(serde_json::json!(2), &typo)).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("unknown field `anualWithdrawalCents`"),
+            "{err}"
+        );
+        assert!(
+            err.to_string().contains("`plan.anualWithdrawalCents`"),
+            "the path should say the field is inside the export's plan: {err}"
+        );
+        assert!(!err.to_string().contains("6000000"), "{err}");
+    }
+
+    #[test]
+    fn unknown_fields_on_an_export_envelope_are_rejected() {
+        let plan: serde_json::Value = serde_json::from_str(MINIMAL).unwrap();
+        let json = serde_json::json!({
+            "schemaVersion": 2,
+            "plan": plan,
+            "notes": "secret-note"
+        })
+        .to_string();
+        let err = Plan::from_json(&json).unwrap_err();
+        assert!(err.to_string().contains("unknown field `notes`"), "{err}");
+        assert!(!err.to_string().contains("secret-note"), "{err}");
+    }
+
+    #[test]
+    fn a_plan_field_without_schema_version_is_not_an_envelope() {
+        let plan: serde_json::Value = serde_json::from_str(MINIMAL).unwrap();
+        let json = serde_json::json!({
+            "plan": plan,
+            "exportedAt": "2026-03-01T15:04:05Z"
+        })
+        .to_string();
+        let err = Plan::from_json(&json).unwrap_err();
+        assert!(err.to_string().contains("unknown field"), "{err}");
+        assert!(
+            !err.to_string().contains("schemaVersion"),
+            "without schemaVersion this is a bare plan: {err}"
+        );
+    }
+
+    #[test]
+    fn the_input_schema_describes_a_bare_plan_or_an_export() {
+        let schema = schemars::schema_for!(PlanInput);
+        let json = serde_json::to_string(&schema).unwrap();
+        assert!(json.contains("schemaVersion"), "{json}");
+        assert!(json.contains("exportedAt"), "{json}");
+        assert!(json.contains("amountCents"), "{json}");
+        assert!(json.contains("anyOf") || json.contains("oneOf"), "{json}");
+        assert!(!json.contains("schema_version"), "{json}");
+        assert!(!json.contains("serde"), "{json}");
     }
 }

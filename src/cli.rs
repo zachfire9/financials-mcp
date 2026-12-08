@@ -39,7 +39,8 @@ pub enum Command {
     /// Reads FINANCIALS_API_URL and FINANCIALS_ACCESS_TOKEN from the
     /// environment or a local .env file.
     Project {
-        /// Path to a plan JSON file (the POST /projections request body).
+        /// Path to a plan JSON file: the POST /projections request body, or a
+        /// financials-ui export file (schemaVersion 2).
         plan: PathBuf,
     },
     /// Start the MCP server for an MCP client.
@@ -124,6 +125,10 @@ mod tests {
     const PLAN_PATH: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/plan-basic.json"
+    );
+    const EXPORT_PATH: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/plan-export.json"
     );
     const PROJECTION: &str = include_str!("../tests/fixtures/projection-basic.json");
 
@@ -242,6 +247,24 @@ mod tests {
         assert_eq!(printed["depletionYear"], 36);
         assert_eq!(printed["lastsThroughFinalYear"], false);
         assert_eq!(fake.received().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_export_file_projects_the_same_plan_as_the_bare_file() {
+        let bare = FakeProjector::scripted(vec![Ok(projection())]);
+        let mut bare_out = Vec::new();
+        run_project(&bare, Path::new(PLAN_PATH), &mut bare_out)
+            .await
+            .unwrap();
+
+        let exported = FakeProjector::scripted(vec![Ok(projection())]);
+        let mut exported_out = Vec::new();
+        run_project(&exported, Path::new(EXPORT_PATH), &mut exported_out)
+            .await
+            .unwrap();
+
+        assert_eq!(exported_out, bare_out);
+        assert_eq!(exported.received(), bare.received());
     }
 
     #[tokio::test]

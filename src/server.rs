@@ -32,7 +32,7 @@ use crate::guidance::INSTRUCTIONS;
 use crate::logging::{self, Counted};
 use crate::max_spending::{Constraints, MaxSpending, find_max_spending};
 use crate::overrides::{Override, apply_overrides};
-use crate::plan::Plan;
+use crate::plan::{Plan, PlanInput};
 use crate::projector::{Projector, project_and_summarize};
 use crate::summary::Summary;
 use crate::sweep::{Parameter, Sweep, SweepResult, run_sweep};
@@ -45,16 +45,17 @@ pub const TOOL_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(
 
 /// Arguments for `run_projection`.
 ///
-/// `plan` is advertised to clients with the full `Plan` schema
-/// (`#[schemars(with = "Plan")]`), but received as raw JSON
-/// (`serde_json::Value`) and parsed by [`Plan::from_json`]. That keeps the
-/// error messages that never quote plan values, and turns a bad plan into a
-/// tool error the model can read and fix. If rmcp parsed `Plan` directly, a
-/// wrong type would become a protocol error carrying serde's raw message.
+/// `plan` is advertised to clients as [`PlanInput`] (a bare plan or a
+/// financials-ui export file), but received as raw JSON (`serde_json::Value`)
+/// and parsed by [`Plan::from_json`]. That keeps the error messages that never
+/// quote plan values, and turns a bad plan into a tool error the model can
+/// read and fix. If rmcp parsed `Plan` directly, a wrong type would become a
+/// protocol error carrying serde's raw message.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RunProjectionArgs {
-    /// The plan to project.
-    #[schemars(with = "Plan")]
+    /// The plan to project. Pass a financials-api request body, or a
+    /// financials-ui export file (`schemaVersion` 2) as-is.
+    #[schemars(with = "PlanInput")]
     pub plan: serde_json::Value,
     /// Optional changes applied in order to a copy of the plan before
     /// projecting, such as `{"op": "shift_retirement", "years": -2}`.
@@ -69,8 +70,9 @@ pub struct RunProjectionArgs {
 /// [`RunProjectionArgs`].
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct CompareScenariosArgs {
-    /// The baseline plan every scenario starts from.
-    #[schemars(with = "Plan")]
+    /// The baseline plan every scenario starts from. Pass a financials-api
+    /// request body, or a financials-ui export file (`schemaVersion` 2) as-is.
+    #[schemars(with = "PlanInput")]
     pub plan: serde_json::Value,
     /// Up to 12 named scenarios, each a list of overrides to the baseline.
     #[schemars(with = "Vec<Scenario>")]
@@ -90,8 +92,9 @@ pub struct ComparisonResult {
 /// [`RunProjectionArgs`].
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SweepArgs {
-    /// The plan to vary.
-    #[schemars(with = "Plan")]
+    /// The plan to vary. Pass a financials-api request body, or a
+    /// financials-ui export file (`schemaVersion` 2) as-is.
+    #[schemars(with = "PlanInput")]
     pub plan: serde_json::Value,
     /// Which input to vary.
     #[schemars(with = "Parameter")]
@@ -118,8 +121,9 @@ pub struct SweepToolResult {
 /// Arguments for `find_max_spending`.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FindMaxSpendingArgs {
-    /// The plan whose spending to maximize.
-    #[schemars(with = "Plan")]
+    /// The plan whose spending to maximize. Pass a financials-api request
+    /// body, or a financials-ui export file (`schemaVersion` 2) as-is.
+    #[schemars(with = "PlanInput")]
     pub plan: serde_json::Value,
     /// Optional: a minimum balance to keep and the last year it applies to.
     #[serde(default)]
@@ -140,8 +144,9 @@ pub struct MaxSpendingResult {
 /// Arguments for `withdrawal_order_options`.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct WithdrawalOrderArgs {
-    /// The plan whose withdrawal order to compare.
-    #[schemars(with = "Plan")]
+    /// The plan whose withdrawal order to compare. Pass a financials-api
+    /// request body, or a financials-ui export file (`schemaVersion` 2) as-is.
+    #[schemars(with = "PlanInput")]
     pub plan: serde_json::Value,
 }
 
@@ -578,6 +583,7 @@ mod tests {
     use rmcp::service::{RoleClient, RunningService};
 
     const PLAN: &str = include_str!("../tests/fixtures/plan-basic.json");
+    const EXPORT: &str = include_str!("../tests/fixtures/plan-export.json");
     const PROJECTION: &str = include_str!("../tests/fixtures/projection-basic.json");
 
     fn projection() -> Projection {
@@ -720,6 +726,10 @@ mod tests {
             // Rust notes belong in `//` comments, never in what the model
             // reads: check descriptions and input schemas.
             let schema = serde_json::to_string(&tool.input_schema).unwrap();
+            assert!(
+                schema.contains("schemaVersion"),
+                "{name} schema doesn't accept an export file"
+            );
             for leak in ["Rust", "#[", "Parameters<", "serde", "borrow"] {
                 assert!(!description.contains(leak), "{name} description: {leak}");
                 assert!(!schema.contains(leak), "{name} schema: {leak}");
@@ -782,6 +792,10 @@ mod tests {
             "overrides",
             "shift_retirement",
             "basisPoints",
+            // An export file is a second accepted shape, visible to the client.
+            "schemaVersion",
+            "exportedAt",
+            "as-is",
         ] {
             assert!(schema.contains(expected), "schema is missing {expected}");
         }
@@ -812,6 +826,97 @@ mod tests {
             body["assumptions"]["returns"][0]["annualReturnRateBasisPoints"],
             700
         );
+    }
+
+    async fn an_export_envelope_projects_the_same_plan(transport) {
+        let received: Arc<std::sync::Mutex<Vec<Plan>>> = Arc::default();
+        let recorder = Arc::clone(&received);
+        let fake = FakeProjector::from_fn(move |plan| {
+            recorder.lock().unwrap().push(plan.clone());
+            Ok(projection())
+        });
+        let client = connect_via(transport, fake).await;
+
+        let bare = call(&client, PLAN).await;
+        let export: serde_json::Value = serde_json::from_str(EXPORT).unwrap();
+        let wrapped = call_with(&client, serde_json::json!({ "plan": export })).await;
+
+        assert_ne!(bare.is_error, Some(true), "{}", text_of(&bare));
+        assert_eq!(text_of(&wrapped), text_of(&bare));
+        let sent = received.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0], sent[1]);
+    }
+
+    async fn every_tool_accepts_an_export_envelope(transport) {
+        let fake = FakeProjector::from_fn(|_| Ok(projection()));
+        let client = connect_via(transport, fake).await;
+        let export: serde_json::Value = serde_json::from_str(EXPORT).unwrap();
+        let calls = [
+            ("run_projection", serde_json::json!({ "plan": export })),
+            (
+                "compare_scenarios",
+                serde_json::json!({
+                    "plan": export,
+                    "scenarios": [{ "name": "As exported" }]
+                }),
+            ),
+            (
+                "sweep",
+                serde_json::json!({
+                    "plan": export,
+                    "parameter": "retirement_shift",
+                    "values": [0]
+                }),
+            ),
+            (
+                "find_max_spending",
+                serde_json::json!({ "plan": export }),
+            ),
+            (
+                "withdrawal_order_options",
+                serde_json::json!({ "plan": export }),
+            ),
+        ];
+
+        for (name, arguments) in calls {
+            let result = client
+                .call_tool(
+                    CallToolRequestParams::new(name)
+                        .with_arguments(arguments.as_object().unwrap().clone()),
+                )
+                .await
+                .expect("the call itself should succeed");
+            assert_ne!(
+                result.is_error,
+                Some(true),
+                "{name}: {}",
+                text_of(&result)
+            );
+        }
+    }
+
+    async fn an_unsupported_export_version_is_a_tool_error(transport) {
+        let client = connect_via(transport, FakeProjector::scripted(Vec::new())).await;
+        let result = call_with(
+            &client,
+            serde_json::json!({
+                "plan": {
+                    "schemaVersion": 1,
+                    "exportedAt": "2026-03-01T15:04:05Z",
+                    "plan": { "items": [] },
+                    "ui": { "savedCents": 999 }
+                }
+            }),
+        )
+        .await;
+
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(
+            text_of(&result),
+            "plan has a problem at `schemaVersion`: unsupported schemaVersion; expected 2"
+        );
+        assert!(!text_of(&result).contains("999"), "{}", text_of(&result));
     }
 
     async fn an_invalid_plan_is_a_tool_error_the_model_can_read(transport) {

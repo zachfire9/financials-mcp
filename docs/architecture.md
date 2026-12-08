@@ -33,7 +33,7 @@ There are two transports, carrying the same JSON-RPC messages to the same server
 | [`bin/lambda.rs`](../src/bin/lambda.rs) | The Lambda executable (`bootstrap` once built with cargo-lambda), calling `lambda::run` |
 | [`http.rs`](../src/http.rs) | `serve --http`: rmcp's Streamable HTTP service in stateless mode, routed by axum, behind bearer-token middleware, with the allowed hosts, a body limit and graceful shutdown (behind the `http` feature) |
 | [`logging.rs`](../src/logging.rs) | stderr logging, the level filter, and `Counted`, a projector wrapper that counts and logs projections |
-| [`plan.rs`](../src/plan.rs) | The plan types (the API request), strict parsing, and pre-checks in the API's wording |
+| [`plan.rs`](../src/plan.rs) | The plan types (the API request), strict parsing (a bare plan or a UI export envelope), and pre-checks in the API's wording |
 | [`overrides.rs`](../src/overrides.rs) | The ten "what if" operations, applied in order to a copy of a plan |
 | [`compare.rs`](../src/compare.rs) | `compare_scenarios`: baseline plus named scenarios, and the `Change` between summaries |
 | [`sweep.rs`](../src/sweep.rs) | `sweep`: one parameter across many values, and breakpoint detection |
@@ -54,7 +54,7 @@ Here's what happens when the model calls `compare_scenarios` with a plan and two
 
 1. **rmcp receives the request.** The `#[tool_router]` macro on `FinancialsServer` generated the routing, so `tools/call` with `name: "compare_scenarios"` reaches the `compare_scenarios` method, with the arguments as `CompareScenariosArgs`.
 2. **The logging wrapper starts.** Every tool goes through `FinancialsServer::call`. It wraps the shared projector in a fresh `Counted` for this call, starts a `tool_call{tool="compare_scenarios"}` span, and runs the work under a 25-second limit (`tokio::time::timeout`), so a call that runs too long becomes a tool error.
-3. **The arguments are parsed.** `plan` and `scenarios` arrive as raw JSON (`serde_json::Value`) and are parsed by `Plan::from_json` and `Scenario::list_from_value`. That way a wrong field becomes a readable tool error that names the location but never the value.
+3. **The arguments are parsed.** `plan` and `scenarios` arrive as raw JSON (`serde_json::Value`) and are parsed by `Plan::from_json` and `Scenario::list_from_value`. `from_json` accepts a bare plan or a financials-ui export envelope (`schemaVersion` 2), using the envelope's `plan` and ignoring `exportedAt` and `ui`. A wrong field becomes a readable tool error that names the location but never the value.
 4. **The plans are prepared.** `compare::compare_scenarios` checks the base plan (`Plan::check`), then applies each scenario's overrides to its own copy (`apply_overrides`). A scenario whose overrides don't apply keeps its error and is never projected.
 5. **The batch runs.** `batch::project_all` spawns one task per plan into a `JoinSet`. Each task waits for one of 4 `Semaphore` permits, then calls `project_and_summarize`:
    - `Plan::check` again (cheap, and it keeps the function safe on its own)
@@ -150,7 +150,7 @@ The model never estimated a number: each one came from a tool. It asked about go
 
 ## Testing strategy
 
-Every behavior has a deterministic test, and **no test calls the real financials-api or a model**. There are 223 tests by default (191 without the `http` feature, 229 with the `lambda` feature too):
+Every behavior has a deterministic test, and **no test calls the real financials-api or a model**. There are 242 tests by default (207 without the `http` feature, 248 with the `lambda` feature too):
 
 | Kind | Where | What they cover |
 |---|---|---|
@@ -162,7 +162,7 @@ Every behavior has a deterministic test, and **no test calls the real financials
 | Lambda events | `lambda.rs` tests | API Gateway HTTP API (v2) event JSON parsed by `lambda_http`, through the router: tools answer, a tool call reaches a mock financials-api, no token gets `401`, a large body gets `413`, the wrong host gets `403`, no token fails startup |
 | Paused time | `#[tokio::test(start_paused = true)]` in `server.rs` | The 25-second tool limit, which passes instantly and exactly |
 | The real binary | [`tests/cli.rs`](../tests/cli.rs), [`tests/serve.rs`](../tests/serve.rs) | Exit codes and help text, raw MCP over stdio and over HTTP (`--listen 127.0.0.1:0`), nothing on stdout but protocol, logs on stderr |
-| Fixtures | [`tests/fixtures/`](../tests/fixtures) | Two made-up plans and the real financials-api responses for them |
+| Fixtures | [`tests/fixtures/`](../tests/fixtures) | Two made-up plans, a UI export envelope of the basic plan, and the real financials-api responses for the plans |
 | Docs | [`tests/docs.rs`](../tests/docs.rs) | Links and anchors in the docs resolve, and the docs list every tool, subcommand and setting |
 
 Some tests check the tests themselves. A few were confirmed to fail when the code they guard is broken on purpose:
